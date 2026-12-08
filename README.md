@@ -21,6 +21,31 @@ contain underscores. `.mov` and common image extensions are both recognized.
 Files that don't match the convention are listed separately in the UI
 rather than silently dropped.
 
+### Manual file assignments
+
+Any file can be assigned by hand, whether or not it follows the convention.
+On **Browse & Insert**, open "Files that don't match the naming convention"
+and click **Assign** next to a file. You can also click **✎** next to any
+filename on an asset card. Then set:
+
+- **Asset ID**: pick an existing one to add the file to that asset's card,
+  or type a new one (defaults to the filename).
+- **Description**: optional.
+- **Mapping #**: which mapping number it plays on. The mapping number
+  resolves to a disguise mapping through the Setup table, the same way it
+  does for convention-named files.
+
+To assign many files at once, tick their checkboxes in that list. **Select
+all** selects every file the search box is currently showing, so you can
+search for something like "LED" and then select all. Enter a **mapping #**
+and click **Assign selected**. Each file becomes its own asset, named after
+the file. To merge one into an existing asset afterwards, use ✎.
+
+A manual assignment takes priority over the convention, and the file is
+tagged "manual" on its card. To go back to the convention, reopen ✎ and
+click **Remove assignment**. Assignments are saved in `config.json` under
+`file_assignments`, keyed by filename.
+
 Every asset id groups its mapping-number variants together; when a mapping
 number has more than one version present, the app always uses the newest
 version.
