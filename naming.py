@@ -88,6 +88,9 @@ class ParsedAsset:
     ext: str
     media_type: str  # "video" | "image" | "other"
     raw: Optional[dict] = None  # original record from D3 (path, duration, etc.)
+    # True when this came from a manual file assignment (config
+    # "file_assignments") rather than the naming convention.
+    manual: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -99,6 +102,7 @@ class ParsedAsset:
             "ext": self.ext,
             "media_type": self.media_type,
             "raw": self.raw,
+            "manual": self.manual,
         }
 
 
@@ -111,13 +115,61 @@ def classify_ext(ext: str) -> str:
     return "other"
 
 
-def parse_filename(filename: str, raw: Optional[dict] = None) -> Optional[ParsedAsset]:
+def _basename(filename: str) -> str:
+    return filename.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _split_ext(base: str) -> Tuple[str, str]:
+    if "." in base:
+        stem, ext = base.rsplit(".", 1)
+        return stem, ext
+    return base, ""
+
+
+def assignment_for(filename: str, assignments: Optional[Dict[str, dict]]) -> Optional[dict]:
+    """The manual assignment for a filename, if one is configured and has
+    both an asset id and a mapping number. Matched on the bare filename (no
+    directory), exactly as D3 reports it."""
+    if not assignments:
+        return None
+    a = assignments.get(_basename(filename))
+    if not a:
+        return None
+    if not str(a.get("asset_id", "")).strip() or not str(a.get("mapping_no", "")).strip():
+        return None
+    return a
+
+
+def parse_filename(
+    filename: str, raw: Optional[dict] = None, assignments: Optional[Dict[str, dict]] = None
+) -> Optional[ParsedAsset]:
     """Parse a single filename. Returns None if it doesn't match either form
-    of the convention (see module docstring). Tries the WITH-version form
-    first so an unambiguous versioned filename is never mis-split by the
-    looser no-version form."""
+    of the convention (see module docstring) and has no manual assignment.
+
+    Manual assignments (config "file_assignments": filename ->
+    {asset_id, description, mapping_no}) win over the convention, so any
+    file -- including one that doesn't follow the naming convention at all
+    -- can be placed under any asset id and mapping number by hand.
+
+    Otherwise tries the WITH-version form first so an unambiguous versioned
+    filename is never mis-split by the looser no-version form."""
     # Strip any directory component.
-    base = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    base = _basename(filename)
+
+    manual = assignment_for(base, assignments)
+    if manual:
+        stem, ext = _split_ext(base)
+        return ParsedAsset(
+            filename=base,
+            asset_id=str(manual["asset_id"]).strip(),
+            description=str(manual.get("description") or "").strip() or stem,
+            mapping_no=str(manual["mapping_no"]).strip(),
+            version=None,
+            ext=ext,
+            media_type=classify_ext(ext),
+            raw=raw,
+            manual=True,
+        )
 
     m = FILENAME_RE_WITH_VERSION.match(base)
     if not m:
@@ -199,14 +251,18 @@ def _mapping_sort_key(mn: str) -> Tuple[int, object]:
         return (1, mn)
 
 
-def group_assets(filenames: List[str], raw_by_filename: Optional[Dict[str, dict]] = None) -> Dict[str, AssetGroup]:
+def group_assets(
+    filenames: List[str],
+    raw_by_filename: Optional[Dict[str, dict]] = None,
+    assignments: Optional[Dict[str, dict]] = None,
+) -> Dict[str, AssetGroup]:
     """Parse and group a list of filenames (as reported by D3's media library)
     by asset id. Filenames that don't match the convention are ignored here;
     callers should surface them separately (see unparsed_filenames)."""
     raw_by_filename = raw_by_filename or {}
     groups: Dict[str, AssetGroup] = {}
     for fn in filenames:
-        parsed = parse_filename(fn, raw=raw_by_filename.get(fn))
+        parsed = parse_filename(fn, raw=raw_by_filename.get(fn), assignments=assignments)
         if not parsed:
             continue
         grp = groups.get(parsed.asset_id)
@@ -217,14 +273,14 @@ def group_assets(filenames: List[str], raw_by_filename: Optional[Dict[str, dict]
     return groups
 
 
-def unparsed_filenames(filenames: List[str]) -> List[str]:
-    return [fn for fn in filenames if parse_filename(fn) is None]
+def unparsed_filenames(filenames: List[str], assignments: Optional[Dict[str, dict]] = None) -> List[str]:
+    return [fn for fn in filenames if parse_filename(fn, assignments=assignments) is None]
 
 
-def distinct_mapping_numbers(filenames: List[str]) -> List[str]:
+def distinct_mapping_numbers(filenames: List[str], assignments: Optional[Dict[str, dict]] = None) -> List[str]:
     nums = set()
     for fn in filenames:
-        parsed = parse_filename(fn)
+        parsed = parse_filename(fn, assignments=assignments)
         if parsed:
             nums.add(parsed.mapping_no)
     return sorted(nums, key=_mapping_sort_key)

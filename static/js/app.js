@@ -414,7 +414,24 @@ function renderAssetGroups() {
       chip.appendChild(cb);
       chip.appendChild(document.createTextNode("mapping " + mn + (mapped ? " → " + mapped : " (unmapped!)")));
       card.appendChild(chip);
-      card.appendChild(el("div", { class: "filename", text: latest ? latest.filename : "" }));
+      if (latest) {
+        const fnRow = el("div", { class: "filename" }, [document.createTextNode(latest.filename)]);
+        if (latest.manual) fnRow.appendChild(el("span", { class: "manual-tag", text: "manual" }));
+        fnRow.appendChild(
+          el("button", {
+            type: "button",
+            class: "btn-link",
+            title: "Assign this file to a different asset / mapping number",
+            text: "✎",
+            onclick: (ev) => {
+              ev.stopPropagation();
+              openAssignForm(latest.filename);
+            },
+          })
+        );
+        card.appendChild(fnRow);
+        if (assigningFilename === latest.filename) card.appendChild(buildAssignForm(latest.filename));
+      }
     });
     card.addEventListener("click", () => selectAsset(assetId));
     container.appendChild(card);
@@ -422,11 +439,246 @@ function renderAssetGroups() {
 
   const unparsed = mediaData.unparsed_filenames || [];
   const details = document.getElementById("unparsedDetails");
-  document.getElementById("unparsedCount").textContent = unparsed.length;
   const list = document.getElementById("unparsedList");
   list.innerHTML = "";
-  unparsed.forEach((fn) => list.appendChild(el("li", { text: fn })));
+  // The search box filters this list too, so you can e.g. search "LED",
+  // Select all, and batch-assign just those.
+  const visibleUnparsed = unparsed.filter((fn) => !mediaSearchQuery || fn.toLowerCase().includes(mediaSearchQuery));
+  batchSelected.forEach((fn) => {
+    if (!unparsed.includes(fn)) batchSelected.delete(fn);
+  });
+  document.getElementById("unparsedCount").textContent =
+    visibleUnparsed.length === unparsed.length ? unparsed.length : visibleUnparsed.length + " of " + unparsed.length;
+  visibleUnparsed.forEach((fn) => {
+    const cb = el("input", { type: "checkbox", class: "batch-cb" });
+    cb.checked = batchSelected.has(fn);
+    cb.addEventListener("change", () => {
+      if (cb.checked) batchSelected.add(fn);
+      else batchSelected.delete(fn);
+      updateBatchBar(visibleUnparsed);
+    });
+    const li = el("li", {}, [
+      cb,
+      el("span", { text: fn }),
+      el("button", { type: "button", class: "btn small", text: "Assign", onclick: () => openAssignForm(fn) }),
+    ]);
+    if (assigningFilename === fn) li.appendChild(buildAssignForm(fn));
+    list.appendChild(li);
+  });
   details.hidden = unparsed.length === 0;
+  refreshAssignDatalists();
+  updateBatchBar(visibleUnparsed);
+}
+
+/* batch assignment of unmatched files ------------------------------------ */
+
+let batchSelected = new Set();
+
+function updateBatchBar(visibleUnparsed) {
+  const n = batchSelected.size;
+  document.getElementById("batchCount").textContent = n ? n + " selected" : "none selected";
+  document.getElementById("btnBatchAssign").disabled = n === 0;
+  const all = document.getElementById("batchSelectAll");
+  const visibleSelected = visibleUnparsed.filter((fn) => batchSelected.has(fn)).length;
+  all.checked = visibleUnparsed.length > 0 && visibleSelected === visibleUnparsed.length;
+  all.indeterminate = visibleSelected > 0 && visibleSelected < visibleUnparsed.length;
+  all.onchange = () => {
+    visibleUnparsed.forEach((fn) => (all.checked ? batchSelected.add(fn) : batchSelected.delete(fn)));
+    renderAssetGroups();
+  };
+  const mn = document.getElementById("batchMappingNo").value.trim();
+  const path = (mediaData.mapping_map || {})[mn];
+  document.getElementById("batchHint").textContent = mn
+    ? path
+      ? "→ " + mappingDisplayName(path)
+      : "mapping # " + mn + " isn't configured yet -- set it on Setup"
+    : "";
+}
+
+document.getElementById("batchMappingNo").addEventListener("input", () => {
+  if (mediaData) renderAssetGroups();
+});
+
+document.getElementById("btnBatchAssign").addEventListener("click", async () => {
+  const hint = document.getElementById("batchHint");
+  const mappingNo = document.getElementById("batchMappingNo").value.trim();
+  if (!mappingNo) {
+    hint.textContent = "Enter a mapping # first.";
+    return;
+  }
+  // Each file becomes its own asset, named after the file -- one asset can
+  // only hold one file per mapping #, so they can't share an asset id here.
+  // Use ✎ / Assign afterwards to merge any of them into an existing asset.
+  const assignments = Array.from(batchSelected).map((fn) => ({
+    filename: fn,
+    asset_id: filenameStem(fn),
+    description: filenameStem(fn),
+    mapping_no: mappingNo,
+  }));
+  try {
+    const res = await api("/api/file_assignments/batch", { method: "POST", body: JSON.stringify({ assignments }) });
+    batchSelected.clear();
+    await refreshMedia();
+    document.getElementById("batchHint").textContent = "Assigned " + res.count + " file(s) to mapping " + mappingNo + ".";
+  } catch (e) {
+    hint.textContent = "Error: " + e.message;
+  }
+});
+
+/* ---------------------------------------------------------------------- */
+/* insert tab: manual file assignments                                     */
+/* ---------------------------------------------------------------------- */
+
+// Any file -- whether or not it follows the naming convention -- can be
+// assigned by hand to an asset id + mapping number. Saved server-side in
+// config "file_assignments" and applied before the convention parser (see
+// naming.py's parse_filename), so it then behaves exactly like a
+// convention-named file everywhere else (cards, chips, Insert).
+let assigningFilename = null;
+
+function openAssignForm(filename) {
+  assigningFilename = assigningFilename === filename ? null : filename;
+  renderAssetGroups();
+  const first = document.querySelector(".assign-form input");
+  if (first) first.focus();
+}
+
+function filenameStem(fn) {
+  const i = fn.lastIndexOf(".");
+  return i > 0 ? fn.slice(0, i) : fn;
+}
+
+// Where a file currently sits (manual assignment, or what the convention
+// parsed it as), to prefill the form.
+function currentPlacement(filename) {
+  const manual = (mediaData.file_assignments || {})[filename];
+  if (manual) return manual;
+  for (const [assetId, g] of Object.entries(mediaData.asset_groups || {})) {
+    for (const [mn, variants] of Object.entries(g.variants || {})) {
+      if (variants.some((v) => v.filename === filename)) return { asset_id: assetId, description: g.description, mapping_no: mn };
+    }
+  }
+  return null;
+}
+
+function refreshAssignDatalists() {
+  let ids = document.getElementById("assetIdList");
+  if (!ids) document.body.appendChild((ids = el("datalist", { id: "assetIdList" })));
+  ids.innerHTML = "";
+  Object.entries(mediaData.asset_groups || {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .forEach(([aid, g]) => ids.appendChild(el("option", { value: aid, label: g.description })));
+
+  let mns = document.getElementById("mappingNoList");
+  if (!mns) document.body.appendChild((mns = el("datalist", { id: "mappingNoList" })));
+  mns.innerHTML = "";
+  const mapping = mediaData.mapping_map || {};
+  Object.keys(mapping)
+    .sort(compareMappingNos)
+    .forEach((mn) => mns.appendChild(el("option", { value: mn, label: mappingDisplayName(mapping[mn]) || "(unmapped)" })));
+}
+
+function buildAssignForm(filename) {
+  const existing = currentPlacement(filename);
+  const isManual = Boolean((mediaData.file_assignments || {})[filename]);
+  const stem = filenameStem(filename);
+
+  const assetInput = el("input", { type: "text", list: "assetIdList", placeholder: "asset id" });
+  assetInput.value = existing ? existing.asset_id : stem;
+  const descInput = el("input", { type: "text", placeholder: "description (optional)" });
+  descInput.value = existing ? existing.description || "" : stem;
+  const mnInput = el("input", { type: "text", list: "mappingNoList", placeholder: "mapping #" });
+  mnInput.value = existing ? existing.mapping_no : "";
+  const status = el("span", { class: "hint-inline" });
+
+  const mappingHint = () => {
+    const path = (mediaData.mapping_map || {})[mnInput.value.trim()];
+    status.textContent = mnInput.value.trim()
+      ? path
+        ? "→ " + mappingDisplayName(path)
+        : "mapping # not configured yet -- set it on Setup"
+      : "";
+  };
+  mnInput.addEventListener("input", mappingHint);
+  // Picking an existing asset id pulls in its description, so the file
+  // joins that asset's card under the same name.
+  assetInput.addEventListener("change", () => {
+    const g = (mediaData.asset_groups || {})[assetInput.value.trim()];
+    if (g) descInput.value = g.description;
+  });
+  mappingHint();
+
+  const save = async () => {
+    const body = {
+      filename,
+      asset_id: assetInput.value.trim(),
+      description: descInput.value.trim(),
+      mapping_no: mnInput.value.trim(),
+    };
+    if (!body.asset_id || !body.mapping_no) {
+      status.textContent = "Asset id and mapping # are both required.";
+      return;
+    }
+    try {
+      await api("/api/file_assignment", { method: "POST", body: JSON.stringify(body) });
+      assigningFilename = null;
+      await refreshMedia();
+    } catch (e) {
+      status.textContent = "Error: " + e.message;
+    }
+  };
+
+  const buttons = [
+    el("button", { type: "button", class: "btn small primary", text: "Save", onclick: save }),
+    el("button", {
+      type: "button",
+      class: "btn small",
+      text: "Cancel",
+      onclick: () => {
+        assigningFilename = null;
+        renderAssetGroups();
+      },
+    }),
+  ];
+  if (isManual) {
+    buttons.push(
+      el("button", {
+        type: "button",
+        class: "btn small",
+        text: "Remove assignment",
+        title: "Go back to the naming convention for this file",
+        onclick: async () => {
+          try {
+            await api("/api/file_assignment", { method: "DELETE", body: JSON.stringify({ filename }) });
+            assigningFilename = null;
+            await refreshMedia();
+          } catch (e) {
+            status.textContent = "Error: " + e.message;
+          }
+        },
+      })
+    );
+  }
+
+  const form = el("div", { class: "assign-form" }, [
+    el("div", { class: "assign-title", text: "Assign " + filename }),
+    el("div", { class: "row" }, [
+      el("label", {}, [document.createTextNode("Asset ID"), assetInput]),
+      el("label", {}, [document.createTextNode("Description"), descInput]),
+      el("label", {}, [document.createTextNode("Mapping #"), mnInput]),
+    ]),
+    el("div", { class: "row" }, [...buttons, status]),
+  ]);
+  // Keep clicks/typing inside the form from selecting the asset card.
+  form.addEventListener("click", (ev) => ev.stopPropagation());
+  form.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") save();
+    if (ev.key === "Escape") {
+      assigningFilename = null;
+      renderAssetGroups();
+    }
+  });
+  return form;
 }
 
 function selectAsset(assetId) {

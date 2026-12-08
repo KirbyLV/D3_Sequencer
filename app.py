@@ -185,9 +185,10 @@ def api_media():
     filenames = [r.get("filename", "") for r in records if r.get("filename")]
     raw_by_filename = {r.get("filename"): r for r in records if r.get("filename")}
 
-    groups = naming.group_assets(filenames, raw_by_filename)
-    unparsed = naming.unparsed_filenames(filenames)
-    mapping_numbers_in_files = naming.distinct_mapping_numbers(filenames)
+    assignments = cfg.get("file_assignments", {})
+    groups = naming.group_assets(filenames, raw_by_filename, assignments)
+    unparsed = naming.unparsed_filenames(filenames, assignments)
+    mapping_numbers_in_files = naming.distinct_mapping_numbers(filenames, assignments)
 
     return jsonify(
         {
@@ -195,8 +196,63 @@ def api_media():
             "unparsed_filenames": unparsed,
             "mapping_numbers_in_files": mapping_numbers_in_files,
             "mapping_map": cfg.get("mapping_map", {}),
+            "file_assignments": assignments,
         }
     )
+
+
+def _clean_assignment(item: dict) -> tuple:
+    filename = str(_require(item, "filename")).replace("\\", "/").rsplit("/", 1)[-1]
+    asset_id = str(_require(item, "asset_id")).strip()
+    mapping_no = str(_require(item, "mapping_no")).strip()
+    if not asset_id or not mapping_no:
+        raise ValueError("asset_id and mapping_no are required ({})".format(filename))
+    description = str(item.get("description") or "").strip()
+    return filename, {"asset_id": asset_id, "description": description, "mapping_no": mapping_no}
+
+
+@app.route("/api/file_assignment", methods=["POST"])
+def api_set_file_assignment():
+    """Manually assign one file (any name -- it doesn't have to follow the
+    naming convention) to an asset id + mapping number. The mapping number
+    resolves to a disguise mapping via the Setup tab's mapping table, same
+    as convention-named files. Re-posting the same filename overwrites."""
+    body = request.get_json(force=True) or {}
+    filename, entry = _clean_assignment(body)
+    cfg = configmod.load_config()
+    assignments = dict(cfg.get("file_assignments", {}))
+    assignments[filename] = entry
+    cfg = configmod.update_config({"file_assignments": assignments})
+    return jsonify({"ok": True, "file_assignments": cfg["file_assignments"]})
+
+
+@app.route("/api/file_assignments/batch", methods=["POST"])
+def api_batch_file_assignments():
+    """Assign many files in one save: {"assignments": [{filename, asset_id,
+    description, mapping_no}, ...]}. Every entry is validated first, so a
+    bad entry means nothing is saved."""
+    body = request.get_json(force=True) or {}
+    items = body.get("assignments")
+    if not isinstance(items, list) or not items:
+        raise ValueError("assignments must be a non-empty list")
+    cleaned = [_clean_assignment(item or {}) for item in items]
+    cfg = configmod.load_config()
+    assignments = dict(cfg.get("file_assignments", {}))
+    for filename, entry in cleaned:
+        assignments[filename] = entry
+    cfg = configmod.update_config({"file_assignments": assignments})
+    return jsonify({"ok": True, "count": len(cleaned), "file_assignments": cfg["file_assignments"]})
+
+
+@app.route("/api/file_assignment", methods=["DELETE"])
+def api_delete_file_assignment():
+    body = request.get_json(force=True) or {}
+    filename = str(_require(body, "filename"))
+    cfg = configmod.load_config()
+    assignments = dict(cfg.get("file_assignments", {}))
+    assignments.pop(filename, None)
+    cfg = configmod.update_config({"file_assignments": assignments})
+    return jsonify({"ok": True, "file_assignments": cfg["file_assignments"]})
 
 
 @app.route("/api/tracks", methods=["GET"])
@@ -377,7 +433,7 @@ def api_insert():
     records = client.list_media(cfg["expressions"])
     filenames = [r.get("filename", "") for r in records if r.get("filename")]
     raw_by_filename = {r.get("filename"): r for r in records if r.get("filename")}
-    groups = naming.group_assets(filenames, raw_by_filename)
+    groups = naming.group_assets(filenames, raw_by_filename, cfg.get("file_assignments", {}))
 
     group = groups.get(str(asset_id))
     if group is None:
@@ -405,7 +461,15 @@ def api_insert():
                 {"mapping_no": mn, "ok": False, "error": "media record has no resource_path -- re-check the media_list expression"}
             )
             continue
-        layer_name = "{}_{}_{}".format(group.asset_id, group.description, mn)
+        # {assetID}_{description}_{mappingNumber}, but skip the description
+        # when it's empty or just repeats the asset id -- manually assigned
+        # files default both to the filename stem, which would otherwise
+        # give e.g. "Intro_LED_Intro_LED_3".
+        name_parts = [group.asset_id]
+        if group.description and group.description != group.asset_id:
+            name_parts.append(group.description)
+        name_parts.append(mn)
+        layer_name = "_".join(name_parts)
         try:
             res = client.create_layer(
                 cfg["expressions"],

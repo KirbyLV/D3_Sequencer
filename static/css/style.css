@@ -243,3 +243,33 @@ textarea { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12px; 
 .expr-editor { margin-bottom: 14px; }
 .expr-editor label { color: var(--text); font-weight: 600; font-size: 12px; }
 .expr-editor textarea { min-height: 120px; }
+
+/* manual file assignment */
+.unparsed li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0; }
+.unparsed li > span { flex: 1 1 auto; word-break: break-all; }
+.unparsed li .btn { width: auto; }
+.asset-card .filename { display: flex; align-items: center; gap: 6px; }
+.manual-tag {
+  font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em;
+  border: 1px solid var(--accent); color: var(--accent); border-radius: 3px; padding: 0 4px;
+}
+.btn-link {
+  background: none; border: none; color: var(--muted); cursor: pointer;
+  padding: 0 2px; width: auto; font-size: 12px;
+}
+.btn-link:hover { color: var(--accent); }
+.assign-form {
+  flex-basis: 100%; margin: 6px 0; padding: 8px;
+  border: 1px solid var(--accent); border-radius: 6px; cursor: default;
+}
+.assign-form .assign-title { font-size: 12px; color: var(--muted); margin-bottom: 6px; word-break: break-all; }
+.assign-form .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+.assign-form label { flex: 1 1 120px; font-size: 12px; }
+.assign-form .btn { width: auto; }
+
+/* batch assignment */
+.batch-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.batch-bar .checkbox-row { margin: 0; display: flex; align-items: center; gap: 4px; }
+.batch-bar input[type="checkbox"], .unparsed li .batch-cb { width: auto; margin: 0; }
+.batch-bar input[type="text"] { width: auto; flex: 0 1 180px; }
+.batch-bar .btn { width: auto; }

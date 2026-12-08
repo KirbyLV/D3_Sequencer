@@ -231,6 +231,12 @@ DEFAULT_CONFIG = {
     # mean. Populate this on the Setup page once you've fetched mappings
     # from your server.
     "mapping_map": {},
+    # Manual per-file assignments, for files that don't follow the naming
+    # convention (or that you want placed differently than it would):
+    # filename (as D3 reports it) -> {"asset_id", "description",
+    # "mapping_no"}. These win over the convention -- see naming.py's
+    # parse_filename(). Managed from the Browse & Insert tab.
+    "file_assignments": {},
     # Free-form notes captured during setup, purely informational.
     "notes": "",
     # Python-2.7 expression/script templates sent to the D3 Execution API.

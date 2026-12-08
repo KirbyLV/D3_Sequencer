@@ -49,7 +49,7 @@ def main():
     # 1. start the mock D3 server as a subprocess
     mock_proc = subprocess.Popen(
         [sys.executable, os.path.join(ROOT, "tests", "mock_d3_server.py"), str(MOCK_PORT)],
-        stdout=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,  # never read; a PIPE fills up and blocks the mock on Windows
         stderr=subprocess.STDOUT,
     )
     try:
@@ -326,6 +326,134 @@ def main():
             first_layer.get("_verify", {}).get("found") is True and first_layer["_verify"].get("video") is not None,
             json.dumps(first_layer.get("_verify")),
         )
+
+        # -- manual file assignment: a file that doesn't follow the naming
+        # convention can be assigned by hand to an asset id + mapping number
+        resp = client.post(
+            "/api/file_assignment",
+            data=json.dumps(
+                {"filename": "not_a_matching_filename.mov", "asset_id": "555", "description": "Odd One", "mapping_no": "1"}
+            ),
+            content_type="application/json",
+        )
+        check("POST /api/file_assignment", resp.status_code == 200, resp.get_data(as_text=True))
+        media = client.get("/api/media").get_json()
+        check(
+            "assigned file no longer listed as unparsed",
+            "not_a_matching_filename.mov" not in media["unparsed_filenames"],
+            str(media["unparsed_filenames"]),
+        )
+        g555 = media["asset_groups"].get("555")
+        check(
+            "assigned file grouped under its manual asset id + mapping",
+            bool(g555) and g555["description"] == "Odd One" and g555["mapping_numbers"] == ["1"]
+            and g555["variants"]["1"][0]["manual"] is True,
+            str(g555),
+        )
+        # assign a second odd file into an EXISTING convention asset
+        resp = client.post(
+            "/api/file_assignment",
+            data=json.dumps({"filename": "042_CityScape_Intro_1_01.mov", "asset_id": "555", "mapping_no": "2"}),
+            content_type="application/json",
+        )
+        media = client.get("/api/media").get_json()
+        check(
+            "manual assignment overrides a convention-named file",
+            set(media["asset_groups"]["555"]["mapping_numbers"]) == {"1", "2"}
+            and "1" not in media["asset_groups"]["042"]["mapping_numbers"],
+            str(media["asset_groups"].get("555")),
+        )
+        resp = client.delete(
+            "/api/file_assignment",
+            data=json.dumps({"filename": "042_CityScape_Intro_1_01.mov"}),
+            content_type="application/json",
+        )
+        media = client.get("/api/media").get_json()
+        check(
+            "removing an assignment restores convention parsing",
+            "1" in media["asset_groups"]["042"]["mapping_numbers"],
+            str(media["asset_groups"]["042"]),
+        )
+        resp = client.post(
+            "/api/insert",
+            data=json.dumps(
+                {
+                    "track_name": "Video 1",
+                    "start_seconds": 30.0,
+                    "length_seconds": 5.0,
+                    "asset_id": "555",
+                    "mapping_numbers": ["1"],
+                }
+            ),
+            content_type="application/json",
+        )
+        res555 = resp.get_json() or {}
+        check(
+            "insert works for a manually assigned file",
+            resp.status_code == 200 and res555.get("ok") is True
+            and res555["layers"][0].get("filename") == "not_a_matching_filename.mov",
+            json.dumps(res555),
+        )
+
+        # -- layer name doesn't repeat the description when it equals the asset id
+        client.post(
+            "/api/file_assignment",
+            data=json.dumps({"filename": "not_a_matching_filename.mov", "asset_id": "Odd", "description": "Odd", "mapping_no": "1"}),
+            content_type="application/json",
+        )
+        resp = client.post(
+            "/api/insert",
+            data=json.dumps({"track_name": "Video 1", "start_seconds": 40.0, "length_seconds": 5.0, "asset_id": "Odd", "mapping_numbers": ["1"]}),
+            content_type="application/json",
+        )
+        name_layers = (resp.get_json() or {}).get("layers") or [{}]
+        check(
+            "layer name skips a description identical to the asset id",
+            name_layers[0].get("layer_name") == "Odd_1",
+            json.dumps(resp.get_json()),
+        )
+
+        # -- batch assignment: all-or-nothing validation, then one save
+        resp = client.post(
+            "/api/file_assignments/batch",
+            data=json.dumps(
+                {
+                    "assignments": [
+                        {"filename": "017_Fireworks_Finale_1_01.mov", "asset_id": "batch_a", "mapping_no": "1"},
+                        {"filename": "017_Fireworks_Finale_2_01.mov", "asset_id": "", "mapping_no": "1"},
+                    ]
+                }
+            ),
+            content_type="application/json",
+        )
+        media = client.get("/api/media").get_json()
+        check(
+            "batch with an invalid entry is rejected and saves nothing",
+            resp.status_code == 400 and "batch_a" not in media["asset_groups"],
+            resp.get_data(as_text=True),
+        )
+        resp = client.post(
+            "/api/file_assignments/batch",
+            data=json.dumps(
+                {
+                    "assignments": [
+                        {"filename": "017_Fireworks_Finale_1_01.mov", "asset_id": "batch_a", "mapping_no": "1"},
+                        {"filename": "017_Fireworks_Finale_2_01.mov", "asset_id": "batch_b", "mapping_no": "1"},
+                    ]
+                }
+            ),
+            content_type="application/json",
+        )
+        media = client.get("/api/media").get_json()
+        check(
+            "batch assignment saves every entry",
+            resp.status_code == 200 and resp.get_json().get("count") == 2
+            and "batch_a" in media["asset_groups"] and "batch_b" in media["asset_groups"]
+            and "017" not in media["asset_groups"],
+            resp.get_data(as_text=True),
+        )
+        for fn in ("017_Fireworks_Finale_1_01.mov", "017_Fireworks_Finale_2_01.mov"):
+            client.delete("/api/file_assignment", data=json.dumps({"filename": fn}), content_type="application/json")
 
         # -- sections now show the one we just created via the REST-confirmed endpoint
         resp = client.get("/api/sections?track=Video 1")

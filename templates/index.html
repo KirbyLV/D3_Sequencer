@@ -36,7 +36,15 @@
           <p class="hint">Click Refresh to load content from D3.</p>
         </div>
         <details id="unparsedDetails" class="unparsed" hidden>
-          <summary>Files that don't match the naming convention (<span id="unparsedCount">0</span>)</summary>
+          <summary>Files that don't match the naming convention (<span id="unparsedCount">0</span>)
+            -- click Assign to map one by hand</summary>
+          <div class="batch-bar">
+            <label class="checkbox-row"><input id="batchSelectAll" type="checkbox" /> Select all</label>
+            <span id="batchCount" class="hint-inline">none selected</span>
+            <input id="batchMappingNo" type="text" list="mappingNoList" placeholder="mapping #" />
+            <button id="btnBatchAssign" class="btn small primary" disabled>Assign selected</button>
+            <span id="batchHint" class="hint-inline"></span>
+          </div>
           <ul id="unparsedList"></ul>
         </details>
       </div>
